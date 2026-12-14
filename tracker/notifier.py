@@ -2,23 +2,22 @@
 notifier.py – Windows toast notification + HTML summary generation.
 
 Toast strategy:
-  1. Try BurntToast (PowerShell module) – supports action buttons natively.
+  1. Try BurntToast (PowerShell module) – supports launch + action buttons.
   2. Fall back to native Windows.UI.Notifications via PowerShell – works on
      any modern Windows 10/11 without extra modules.
-     The fallback shows the summary but opens the HTML file automatically.
 
-The HTML summary is always written first so the file is available even if
-the toast fails.
+Clicking the toast body (or the "Full summary" button) opens summary.html
+via protocol activation (file:/// URI). The HTML is always written first so
+it is available even if the toast fails.
 """
 from __future__ import annotations
 
 import datetime
 import html
+import json
 import logging
-import os
 import pathlib
 import subprocess
-import sys
 from typing import Dict, Optional
 
 from tracker.config import DATA_DIR
@@ -47,7 +46,7 @@ def notify_milestone(
     notify_every_hours: int = 2,
     local_api_port: int = 18765,
 ) -> None:
-    """Write summary.html, open it (only at/after target), and show the toast."""
+    """Write summary.html and show a Windows toast that opens it on click."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     remaining = max(0, target_hours * 3600 - total_seconds)
@@ -68,13 +67,7 @@ def notify_milestone(
         completed_hours, total_seconds, start_time, app_counts,
         target_hours, top_n, min_seconds, unproductive=unproductive,
     )
-    _show_toast(toast_text, str(SUMMARY_PATH))
-
-    # Open summary on every milestone so the alert is visible even if toast is blocked
-    try:
-        os.startfile(str(SUMMARY_PATH))
-    except Exception as exc:
-        logger.warning("Could not open summary file: %s", exc)
+    _show_toast(toast_text, SUMMARY_PATH)
 
 
 # Keep old name as alias so --test-alert still works
@@ -153,40 +146,52 @@ def _build_toast_text(
 # ---------------------------------------------------------------------------
 # Toast dispatch
 # ---------------------------------------------------------------------------
-def _show_toast(body: str, summary_path: str) -> None:
-    summary_escaped = summary_path.replace("\\", "\\\\").replace('"', '\\"')
-    if _try_burnttoast(body, summary_escaped):
+def _summary_file_uri(summary_path: pathlib.Path | str) -> str:
+    """Return a proper file:/// URI for the summary HTML path."""
+    return pathlib.Path(summary_path).resolve().as_uri()
+
+
+def _show_toast(body: str, summary_path: pathlib.Path | str) -> None:
+    summary_uri = _summary_file_uri(summary_path)
+    if _try_burnttoast(body, summary_uri):
         return
-    _try_native_toast(body, summary_escaped)
+    _try_native_toast(body, summary_uri)
 
 
-def _try_burnttoast(body: str, summary_path: str) -> bool:
-    """Attempt to show a toast via BurntToast (supports button actions)."""
-    # Escape single-quotes for PowerShell string
+def _try_burnttoast(body: str, summary_uri: str) -> bool:
+    """Attempt to show a toast via BurntToast (body click + button open summary)."""
+    # Escape single-quotes for PowerShell single-quoted strings
     body_ps = body.replace("'", "''")
-    summary_ps = summary_path.replace("'", "''")
+    uri_ps = summary_uri.replace("'", "''")
 
+    # Launch/ActivationType Protocol makes body click open the summary.
+    # Omit -AppId: BurntToast 1.0+ no longer accepts a custom AppId.
     script = f"""
 $ErrorActionPreference = 'Stop'
 Import-Module BurntToast -ErrorAction Stop
-$button = New-BTButton -Content 'Full summary' -Arguments 'file:///{summary_ps}'
-New-BurntToastNotification -Text 'Productivity Tracker', '{body_ps}' -Button $button -AppId '{_APP_ID}'
+$text1 = New-BTText -Content 'Productivity Tracker'
+$text2 = New-BTText -Content '{body_ps}'
+$binding = New-BTBinding -Children $text1, $text2
+$visual = New-BTVisual -BindingGeneric $binding
+$button = New-BTButton -Content 'Full summary' -Arguments '{uri_ps}' -ActivationType Protocol
+$actions = New-BTAction -Buttons $button
+$content = New-BTContent -Visual $visual -Actions $actions -Launch '{uri_ps}' -ActivationType Protocol
+Submit-BTNotification -Content $content
 """
     return _run_ps(script)
 
 
-def _try_native_toast(body: str, summary_path: str) -> None:
+def _try_native_toast(body: str, summary_uri: str) -> None:
     """Show a toast via Windows.UI.Notifications (native, no extra modules)."""
-    # Build XML – escape body for XML
     body_xml = html.escape(body)
-    summary_xml = html.escape(summary_path)
+    uri_xml = html.escape(summary_uri)
 
     script = f"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 
 $xml = @"
-<toast>
+<toast launch="{uri_xml}" activationType="protocol">
   <visual>
     <binding template="ToastGeneric">
       <text>Productivity Tracker</text>
@@ -194,7 +199,7 @@ $xml = @"
     </binding>
   </visual>
   <actions>
-    <action content="Full summary" arguments="file:///{summary_xml}" activationType="protocol"/>
+    <action content="Full summary" arguments="{uri_xml}" activationType="protocol"/>
   </actions>
 </toast>
 "@
@@ -460,6 +465,128 @@ def _label_with_icon(icon_name: str, text: str, *, escape_text: bool = True) -> 
     return f'<span class="il">{_icon(icon_name)}<span>{label}</span></span>'
 
 
+def _app_rows_html(app_counts: Dict[str, int]) -> str:
+    ranked = sorted([(a, s) for a, s in app_counts.items() if s > 0], key=lambda x: -x[1])
+    if not ranked:
+        return '<p class="nd">No app data recorded yet.</p>'
+    max_secs = ranked[0][1]
+    row_parts = []
+    for app_name, secs in ranked:
+        bar_w = int(secs / max_secs * 100)
+        app_icon = _app_icon_name(app_name)
+        row_parts.append(
+            f'<div class="ar">'
+            f'<span class="an">{_label_with_icon(app_icon, app_name)}</span>'
+            f'<span class="ad">{html.escape(format_duration(secs))}</span>'
+            f'<div class="abt"><div class="abf" style="width:{bar_w}%"></div></div>'
+            f'</div>'
+        )
+    return '<div class="alg">\n' + "\n".join(row_parts) + "\n</div>"
+
+
+def _unprod_rows_html(unproductive: Optional[Dict[str, int]]) -> str:
+    unprod = {k: v for k, v in (unproductive or {}).items() if v > 0}
+    order = ("Idle", "Break", "Lunch", "Locked", "Sleep")
+    unprod_ranked = sorted(
+        [(k, unprod[k]) for k in order if k in unprod],
+        key=lambda x: -x[1],
+    )
+    if not unprod_ranked:
+        return '<p class="nd">No unproductive time recorded yet.</p>'
+    unprod_max = unprod_ranked[0][1]
+    u_parts = []
+    for label, secs in unprod_ranked:
+        bar_w = int(secs / unprod_max * 100)
+        ic = _UNPROD_ICONS.get(label, "pause")
+        u_parts.append(
+            f'<div class="ar">'
+            f'<span class="an">{_label_with_icon(ic, label)}</span>'
+            f'<span class="ad mute">{html.escape(format_duration(secs))}</span>'
+            f'<div class="abt"><div class="abf mute" style="width:{bar_w}%"></div></div>'
+            f'</div>'
+        )
+    return '<div class="alg">\n' + "\n".join(u_parts) + "\n</div>"
+
+
+def build_day_summary(
+    *,
+    date_label: str,
+    total_seconds: int,
+    start_time: Optional[str],
+    app_counts: Dict[str, int],
+    target_hours: int = 8,
+    unproductive: Optional[Dict[str, int]] = None,
+    is_today: bool = False,
+) -> dict:
+    """Build a JSON-serializable day summary for the summary page / local API."""
+    from tracker.day import format_duration_hms
+
+    target_secs = target_hours * 3600
+    progress_pct = min(100, int(total_seconds / target_secs * 100)) if target_secs > 0 else 0
+    goal_reached = total_seconds >= target_secs
+    remaining = max(0, target_secs - total_seconds)
+    unprod = {k: v for k, v in (unproductive or {}).items() if v > 0}
+    unprod_total = sum(unprod.values())
+    total_fmt = format_duration(total_seconds)
+    return {
+        "date": date_label,
+        "is_today": bool(is_today),
+        "start_time": start_time or "—",
+        "total_active": total_fmt,
+        "total_active_seconds": int(total_seconds),
+        "target_hours": int(target_hours),
+        "target_left": "Done!" if goal_reached else format_duration_hms(remaining),
+        "progress_pct": progress_pct,
+        "goal_reached": goal_reached,
+        "unproductive_total": format_duration(unprod_total),
+        "apps_html": _app_rows_html(app_counts),
+        "unprod_html": _unprod_rows_html(unprod),
+        "updated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+
+
+def build_history_bundle(
+    *,
+    target_hours: int = 8,
+    day_cutoff_hour: int = 4,
+) -> dict:
+    """Load all stored days into an embeddable {{dates, today, days}} bundle."""
+    from tracker import day, storage
+
+    db = storage.Storage()
+    try:
+        today = day.logical_date(day_cutoff_hour)
+        today_str = day.format_date(today)
+        date_list = [day.format_date(d) for d in db.all_dates()]
+        if today_str not in date_list:
+            date_list.append(today_str)
+            date_list.sort()
+
+        days: dict[str, dict] = {}
+        for date_str in date_list:
+            d = day.parse_date(date_str)
+            record = db.load_today(d)
+            apps = db.load_app_usage(d)
+            days[date_str] = build_day_summary(
+                date_label=date_str,
+                total_seconds=record.total_active_seconds,
+                start_time=record.start_time,
+                app_counts=apps,
+                target_hours=target_hours,
+                unproductive={
+                    "Idle": record.idle_seconds,
+                    "Break": record.break_seconds,
+                    "Lunch": record.lunch_seconds,
+                    "Locked": record.locked_seconds,
+                    "Sleep": record.sleep_seconds,
+                },
+                is_today=(d == today),
+            )
+        return {"dates": date_list, "today": today_str, "days": days}
+    finally:
+        db.close()
+
+
 def _write_summary_html(
     total_seconds: int,
     start_time: Optional[str],
@@ -471,70 +598,61 @@ def _write_summary_html(
     notify_every_hours: int = 2,
     local_api_port: int = 18765,
 ) -> None:
-    total_fmt = format_duration(total_seconds)
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     if not date_label:
         date_label = datetime.date.today().isoformat()
 
-    # Derived values
-    target_secs = target_hours * 3600
-    progress_pct = min(100, int(total_seconds / target_secs * 100)) if target_secs > 0 else 0
-    goal_reached = total_seconds >= target_secs
-    start_disp = html.escape(start_time or "—")
-    target_left_disp = html.escape("Done!" if goal_reached else (target_left or "—"))
-    goal_label = " — goal reached!" if goal_reached else ""
-
-    unprod = {k: v for k, v in (unproductive or {}).items() if v > 0}
-    unprod_total = sum(unprod.values())
-    unprod_fmt = format_duration(unprod_total)
-
-    # App rows with proportional bars
-    ranked = sorted([(a, s) for a, s in app_counts.items() if s > 0], key=lambda x: -x[1])
-    max_secs = ranked[0][1] if ranked else 1
-    if ranked:
-        row_parts = []
-        for app_name, secs in ranked:
-            bar_w = int(secs / max_secs * 100)
-            app_icon = _app_icon_name(app_name)
-            row_parts.append(
-                f'<div class="ar">'
-                f'<span class="an">{_label_with_icon(app_icon, app_name)}</span>'
-                f'<span class="ad">{html.escape(format_duration(secs))}</span>'
-                f'<div class="abt"><div class="abf" style="width:{bar_w}%"></div></div>'
-                f'</div>'
-            )
-        rows_html = '<div class="alg">\n' + "\n".join(row_parts) + "\n</div>"
-    else:
-        rows_html = '<p class="nd">No app data recorded yet.</p>'
-
-    # Unproductive breakdown rows (Idle / Break / Lunch + legacy Locked / Sleep)
-    order = ("Idle", "Break", "Lunch", "Locked", "Sleep")
-    unprod_ranked = sorted(
-        [(k, unprod[k]) for k in order if k in unprod],
-        key=lambda x: -x[1],
+    summary = build_day_summary(
+        date_label=date_label,
+        total_seconds=total_seconds,
+        start_time=start_time,
+        app_counts=app_counts,
+        target_hours=target_hours,
+        unproductive=unproductive,
+        is_today=True,
     )
-    unprod_max = unprod_ranked[0][1] if unprod_ranked else 1
-    if unprod_ranked:
-        u_parts = []
-        for label, secs in unprod_ranked:
-            bar_w = int(secs / unprod_max * 100)
-            ic = _UNPROD_ICONS.get(label, "pause")
-            u_parts.append(
-                f'<div class="ar">'
-                f'<span class="an">{_label_with_icon(ic, label)}</span>'
-                f'<span class="ad mute">{html.escape(format_duration(secs))}</span>'
-                f'<div class="abt"><div class="abf mute" style="width:{bar_w}%"></div></div>'
-                f'</div>'
-            )
-        unprod_rows_html = '<div class="alg">\n' + "\n".join(u_parts) + "\n</div>"
-    else:
-        unprod_rows_html = '<p class="nd">No unproductive time recorded yet.</p>'
+    # Prefer caller-supplied target_left when provided (matches prior CLI formatting)
+    if target_left is not None and not summary["goal_reached"]:
+        summary["target_left"] = target_left
+
+    total_fmt = summary["total_active"]
+    now_str = summary["updated"]
+    progress_pct = summary["progress_pct"]
+    goal_reached = summary["goal_reached"]
+    start_disp = html.escape(summary["start_time"])
+    target_left_disp = html.escape(summary["target_left"])
+    goal_label = " — goal reached!" if goal_reached else ""
+    unprod_fmt = summary["unproductive_total"]
+    rows_html = summary["apps_html"]
+    unprod_rows_html = summary["unprod_html"]
+
+    # Embed full history so date browsing works even if the running tracker
+    # process is still on an older API without /days and /day.
+    try:
+        from tracker import config as config_mod
+        history = build_history_bundle(
+            target_hours=target_hours,
+            day_cutoff_hour=int(config_mod.cfg.get("day_cutoff_hour", 4)),
+        )
+        # Prefer the live snapshot just written for today's card
+        history.setdefault("days", {})[date_label] = {
+            **summary,
+            "is_today": True,
+            "target_left": summary["target_left"],
+        }
+    except Exception as exc:
+        logger.warning("Could not embed history bundle: %s", exc)
+        history = {
+            "dates": [date_label],
+            "today": date_label,
+            "days": {date_label: {**summary, "is_today": True}},
+        }
+    # Prevent </script> breakouts inside embedded HTML fragments
+    history_json = json.dumps(history, ensure_ascii=False).replace("<", "\\u003c")
 
     content = f"""<!DOCTYPE html>
 <html lang="en" data-theme="auto">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="refresh" content="60">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Time Tracker — {html.escape(date_label)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -635,11 +753,41 @@ body {{
 
 /* ── Header ──────────────────────────────────────────────── */
 .hd {{
-  display:flex; align-items:center; justify-content:space-between;
+  display:flex; flex-direction:column; gap:8px;
   margin-bottom: 24px;
 }}
-.hd h1  {{ font-size:.95rem; font-weight:600; letter-spacing:-.02em; }}
+.hd-row {{
+  display:flex; align-items:center; justify-content:space-between;
+  gap:12px; flex-wrap:nowrap;
+}}
+.hd h1  {{
+  font-size:.95rem; font-weight:600; letter-spacing:-.02em;
+  white-space:nowrap; flex-shrink:0; margin:0;
+}}
 .hd .dt {{ font-size:.72rem; color:var(--tm); margin-top:3px; }}
+.date-nav {{
+  display:flex; align-items:center; gap:6px; flex:1; justify-content:center;
+  min-width:0; flex-wrap:nowrap;
+}}
+.date-nav button, .date-nav input[type="date"] {{
+  font:inherit; font-size:.75rem; font-weight:600; color:var(--tx);
+  background:var(--sf); border:1px solid var(--bd); border-radius:10px;
+  backdrop-filter:var(--bl); -webkit-backdrop-filter:var(--bl);
+  box-shadow: inset 0 1px 0 var(--bdi);
+  padding:6px 10px; cursor:pointer;
+  position:relative; z-index:2; pointer-events:auto;
+}}
+.date-nav button:hover:not(:disabled) {{ background:var(--sfh); color:var(--ac); }}
+.date-nav button:disabled {{ opacity:.4; cursor:default; }}
+.date-nav input[type="date"] {{
+  min-width:9.5rem; max-width:100%; color-scheme:light dark;
+}}
+.nav-hint {{ font-size:.67rem; color:var(--ts); text-align:center; }}
+.nav-hint.err {{ color:#dc2626; }}
+@media (max-width:520px) {{
+  .hd-row {{ flex-wrap:wrap; }}
+  .date-nav {{ order:3; flex:1 1 100%; justify-content:flex-start; }}
+}}
 
 /* ── Theme toggle ────────────────────────────────────────── */
 .tb {{
@@ -778,32 +926,38 @@ body {{
 <div class="wrap">
 
   <header class="hd">
-    <div>
+    <div class="hd-row">
       <h1>Time Tracker</h1>
-      <p class="dt">{html.escape(date_label)}</p>
+      <div class="date-nav" id="date-nav">
+        <button type="button" id="date-prev" aria-label="Previous day">‹</button>
+        <input type="date" id="date-pick" value="{html.escape(date_label)}" aria-label="Select date">
+        <button type="button" id="date-next" aria-label="Next day">›</button>
+        <button type="button" id="date-today" aria-label="Jump to today">Today</button>
+      </div>
+      <button class="tb" id="tb" aria-label="Toggle light / dark theme">
+        <svg id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>
+        <svg id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
     </div>
-    <button class="tb" id="tb" aria-label="Toggle light / dark theme">
-      <svg id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>
-      <svg id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-    </button>
+    <p class="nav-hint" id="nav-hint" hidden></p>
   </header>
 
   <!-- KPI cards -->
   <div class="kg">
     <div class="kp gl">
-      <div class="kv">{html.escape(total_fmt)}</div>
-      <div class="kl">{_icon("activity")}<span>Active today</span></div>
+      <div class="kv" id="kpi-active">{html.escape(total_fmt)}</div>
+      <div class="kl">{_icon("activity")}<span id="kpi-active-label">Active today</span></div>
     </div>
     <div class="kp gl">
-      <div class="kv">{start_disp}</div>
+      <div class="kv" id="kpi-start">{start_disp}</div>
       <div class="kl">{_icon("play")}<span>Started</span></div>
     </div>
     <div class="kp gl hi">
-      <div class="kv">{target_left_disp}</div>
+      <div class="kv" id="kpi-left">{target_left_disp}</div>
       <div class="kl">{_icon("target")}<span>Left to goal</span></div>
     </div>
     <div class="kp gl lo">
-      <div class="kv">{html.escape(unprod_fmt)}</div>
+      <div class="kv" id="kpi-unprod">{html.escape(unprod_fmt)}</div>
       <div class="kl">{_icon("pause")}<span>Unproductive</span></div>
     </div>
   </div>
@@ -811,29 +965,33 @@ body {{
   <!-- Progress toward daily target -->
   <div class="gl pc">
     <div class="ph">
-      <span class="pt">{_label_with_icon("flag", f"Daily goal — {target_hours}h", escape_text=True)}</span>
-      <span class="pp">{progress_pct}%</span>
+      <span class="pt" id="goal-title">{_label_with_icon("flag", f"Daily goal — {target_hours}h", escape_text=True)}</span>
+      <span class="pp" id="goal-pct">{progress_pct}%</span>
     </div>
-    <div class="ptr"><div class="pf" style="width:{progress_pct}%"></div></div>
-    <p class="ps">{html.escape(total_fmt)} of {target_hours}h{goal_label}</p>
+    <div class="ptr"><div class="pf" id="goal-bar" style="width:{progress_pct}%"></div></div>
+    <p class="ps" id="goal-sub">{html.escape(total_fmt)} of {target_hours}h{goal_label}</p>
   </div>
 
   <!-- Productive (per-app) -->
   <div class="gl apc">
     <div class="aph">
       <p class="apt">{_icon("zap")}<span>Productive</span></p>
-      <span class="att">{html.escape(total_fmt)}</span>
+      <span class="att" id="apps-total">{html.escape(total_fmt)}</span>
     </div>
+    <div id="apps-body">
 {rows_html}
+    </div>
   </div>
 
   <!-- Unproductive breakdown -->
   <div class="gl apc">
     <div class="aph">
       <p class="apt">{_icon("coffee")}<span>Unproductive</span></p>
-      <span class="att mute">{html.escape(unprod_fmt)}</span>
+      <span class="att mute" id="unprod-total">{html.escape(unprod_fmt)}</span>
     </div>
+    <div id="unprod-body">
 {unprod_rows_html}
+    </div>
   </div>
 
   <!-- Notification settings (saved via localhost API on the tracker process) -->
@@ -848,7 +1006,7 @@ body {{
     <p class="set-msg" id="set-msg">Change applies immediately while the tracker is running.</p>
   </div>
 
-  <p class="ft">Updated {html.escape(now_str)} &middot; refreshes every 60 s &middot; data stored locally</p>
+  <p class="ft" id="ft">Updated {html.escape(now_str)} &middot; refreshes every 60 s when viewing today &middot; data stored locally</p>
 </div>
 
 <script>
@@ -873,13 +1031,171 @@ body {{
     localStorage.setItem('tt-theme',t); apply(t);
   }});
 
-  var API='http://127.0.0.1:{int(local_api_port)}/config';
+  var BASE='http://127.0.0.1:{int(local_api_port)}';
+  var API=BASE+'/config';
+  var TT={history_json};
   var sel=document.getElementById('notify-hours');
   var msg=document.getElementById('set-msg');
+  var pick=document.getElementById('date-pick');
+  var prevBtn=document.getElementById('date-prev');
+  var nextBtn=document.getElementById('date-next');
+  var todayBtn=document.getElementById('date-today');
+  var hint=document.getElementById('nav-hint');
+  var dates=(TT.dates && TT.dates.slice) ? TT.dates.slice() : [];
+  var todayStr=TT.today || pick.value;
+  var minDate=dates.length ? dates[0] : shiftDate(todayStr, -365);
+  var viewing=pick.value;
+  var refreshTimer=null;
+  var canBrowse=true;
+
   function setMsg(text, kind){{
     msg.textContent=text;
     msg.className='set-msg'+(kind?' '+kind:'');
   }}
+  function setHint(text, kind){{
+    if(!text){{
+      hint.textContent='';
+      hint.hidden=true;
+      hint.className='nav-hint';
+      return;
+    }}
+    hint.hidden=false;
+    hint.textContent=text;
+    hint.className='nav-hint'+(kind?' '+kind:'');
+  }}
+  function shiftDate(iso, days){{
+    var p=iso.split('-');
+    var dt=new Date(Number(p[0]), Number(p[1])-1, Number(p[2]));
+    dt.setDate(dt.getDate()+days);
+    var y=dt.getFullYear();
+    var m=String(dt.getMonth()+1).padStart(2,'0');
+    var d=String(dt.getDate()).padStart(2,'0');
+    return y+'-'+m+'-'+d;
+  }}
+  function emptyDay(dateStr){{
+    var th=(TT.days && TT.days[todayStr] && TT.days[todayStr].target_hours) || 8;
+    return {{
+      date:dateStr,
+      is_today:dateStr===todayStr,
+      start_time:'—',
+      total_active:'0m',
+      total_active_seconds:0,
+      target_hours:th,
+      target_left:th+'h 00m 00s',
+      progress_pct:0,
+      goal_reached:false,
+      unproductive_total:'0m',
+      apps_html:'<p class="nd">No app data recorded yet.</p>',
+      unprod_html:'<p class="nd">No unproductive time recorded yet.</p>',
+      updated:dateStr
+    }};
+  }}
+  function updateNavButtons(){{
+    prevBtn.disabled = !canBrowse || viewing<=minDate;
+    nextBtn.disabled = !canBrowse || viewing>=todayStr;
+    todayBtn.disabled = !canBrowse || viewing===todayStr;
+    pick.disabled = false;
+    pick.readOnly = false;
+  }}
+  function applyDay(d){{
+    viewing=d.date;
+    pick.value=d.date;
+    document.title='Time Tracker — '+d.date;
+    document.getElementById('kpi-active').textContent=d.total_active;
+    document.getElementById('kpi-active-label').textContent=d.is_today?'Active today':'Active';
+    document.getElementById('kpi-start').textContent=d.start_time||'—';
+    document.getElementById('kpi-left').textContent=d.target_left;
+    document.getElementById('kpi-unprod').textContent=d.unproductive_total;
+    document.getElementById('goal-pct').textContent=d.progress_pct+'%';
+    document.getElementById('goal-bar').style.width=d.progress_pct+'%';
+    document.getElementById('goal-sub').textContent=
+      d.total_active+' of '+d.target_hours+'h'+(d.goal_reached?' — goal reached!':'');
+    document.getElementById('apps-total').textContent=d.total_active;
+    document.getElementById('apps-body').innerHTML=d.apps_html;
+    document.getElementById('unprod-total').textContent=d.unproductive_total;
+    document.getElementById('unprod-body').innerHTML=d.unprod_html;
+    document.getElementById('ft').textContent=
+      'Updated '+d.updated+' · '+(d.is_today?'refreshes every 60 s when viewing today':'historical day')+' · data stored locally';
+    updateNavButtons();
+    scheduleRefresh(!!d.is_today);
+  }}
+  function showLoaded(d){{
+    applyDay(d);
+    if(!d.is_today && !d.total_active_seconds) setHint('No tracked time on '+d.date+'.','');
+    else setHint('','');
+  }}
+  function loadDay(dateStr){{
+    if(!dateStr) return Promise.reject(new Error('No date'));
+    if(dateStr>todayStr) dateStr=todayStr;
+    if(dateStr<minDate) dateStr=minDate;
+    return fetch(BASE+'/day?date='+encodeURIComponent(dateStr),{{method:'GET',cache:'no-store'}})
+      .then(function(r){{ return r.json().then(function(d){{ return {{ok:r.ok,d:d}}; }}); }})
+      .then(function(res){{
+        if(!res.ok){{ throw new Error((res.d&&res.d.error)||'Load failed'); }}
+        if(TT.days) TT.days[dateStr]=res.d;
+        showLoaded(res.d);
+      }})
+      .catch(function(){{
+        var embedded=(TT.days && TT.days[dateStr]) ? TT.days[dateStr] : emptyDay(dateStr);
+        showLoaded(embedded);
+      }});
+  }}
+  function scheduleRefresh(on){{
+    if(refreshTimer){{ clearInterval(refreshTimer); refreshTimer=null; }}
+    if(on){{
+      refreshTimer=setInterval(function(){{
+        loadDay(viewing).catch(function(){{}});
+      }},60000);
+    }}
+  }}
+  function syncDays(){{
+    pick.disabled=false;
+    canBrowse=true;
+    minDate=dates.length ? dates[0] : shiftDate(todayStr, -365);
+    pick.min=minDate;
+    pick.max=todayStr;
+    updateNavButtons();
+    setHint('','');
+    loadDay(viewing||todayStr);
+    fetch(BASE+'/days',{{method:'GET',cache:'no-store'}})
+      .then(function(r){{ return r.ok ? r.json() : Promise.reject(); }})
+      .then(function(d){{
+        if(d && d.dates && d.dates.length){{
+          dates=d.dates.slice();
+          todayStr=d.today || todayStr;
+          minDate=dates[0];
+          pick.min=minDate;
+          pick.max=todayStr;
+          updateNavButtons();
+        }}
+      }})
+      .catch(function(){{ /* embedded history is enough */ }});
+  }}
+
+  prevBtn.addEventListener('click',function(){{
+    if(!canBrowse) return;
+    loadDay(shiftDate(viewing,-1)).catch(function(e){{ setHint(e.message||'Failed','err'); }});
+  }});
+  nextBtn.addEventListener('click',function(){{
+    if(!canBrowse) return;
+    loadDay(shiftDate(viewing,1)).catch(function(e){{ setHint(e.message||'Failed','err'); }});
+  }});
+  todayBtn.addEventListener('click',function(){{
+    if(!canBrowse) return;
+    loadDay(todayStr).catch(function(e){{ setHint(e.message||'Failed','err'); }});
+  }});
+  pick.addEventListener('change',function(){{
+    var chosen=pick.value;
+    if(!chosen) return;
+    loadDay(chosen).catch(function(e){{
+      setHint(e.message||'Failed','err');
+      pick.value=viewing;
+    }});
+  }});
+  pick.addEventListener('click',function(){{
+    try {{ if(typeof pick.showPicker==='function') pick.showPicker(); }} catch(e) {{}}
+  }});
+
   function syncFromApi(){{
     fetch(API,{{method:'GET',cache:'no-store'}})
       .then(function(r){{ return r.ok ? r.json() : Promise.reject(); }})
@@ -910,6 +1226,7 @@ body {{
       }});
   }});
   syncFromApi();
+  syncDays();
 }})();
 </script>
 </body>

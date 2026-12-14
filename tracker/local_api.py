@@ -1,8 +1,9 @@
 """
-local_api.py – Tiny localhost-only HTTP API for summary.html settings.
+local_api.py – Tiny localhost-only HTTP API for summary.html.
 
 Runs in a daemon thread while the tracker is active. The summary page stays
-file://; JS calls this API (CORS enabled) to read/write notify_every_hours.
+file://; JS calls this API (CORS enabled) to read/write settings and browse
+day history.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from tracker import config as config_mod
 
@@ -25,6 +26,57 @@ _CORS = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
 }
+
+
+def _day_payload(date_str: str) -> dict:
+    """Load one logical day from SQLite and return a summary payload."""
+    from tracker import day, notifier, storage
+
+    try:
+        d = day.parse_date(date_str)
+    except ValueError as exc:
+        raise ValueError("invalid date") from exc
+
+    db = storage.Storage()
+    try:
+        record = db.load_today(d)
+        app_counts = db.load_app_usage(d)
+        today = day.logical_date(int(config_mod.cfg.get("day_cutoff_hour", 4)))
+        target_hours = int(config_mod.cfg.get("target_hours", 8))
+        return notifier.build_day_summary(
+            date_label=day.format_date(d),
+            total_seconds=record.total_active_seconds,
+            start_time=record.start_time,
+            app_counts=app_counts,
+            target_hours=target_hours,
+            unproductive={
+                "Idle": record.idle_seconds,
+                "Break": record.break_seconds,
+                "Lunch": record.lunch_seconds,
+                "Locked": record.locked_seconds,
+                "Sleep": record.sleep_seconds,
+            },
+            is_today=(d == today),
+        )
+    finally:
+        db.close()
+
+
+def _days_payload() -> dict:
+    from tracker import day, storage
+
+    db = storage.Storage()
+    try:
+        dates = [day.format_date(d) for d in db.all_dates()]
+        today = day.format_date(
+            day.logical_date(int(config_mod.cfg.get("day_cutoff_hour", 4)))
+        )
+        if today not in dates:
+            dates.append(today)
+            dates.sort()
+        return {"dates": dates, "today": today}
+    finally:
+        db.close()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -48,17 +100,45 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
-        if path != "/config":
-            self._send(404, {"error": "not found"})
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/config":
+            self._send(
+                200,
+                {
+                    "notify_every_hours": int(
+                        config_mod.cfg.get("notify_every_hours", 2)
+                    ),
+                    "target_hours": int(config_mod.cfg.get("target_hours", 8)),
+                },
+            )
             return
-        self._send(
-            200,
-            {
-                "notify_every_hours": int(config_mod.cfg.get("notify_every_hours", 2)),
-                "target_hours": int(config_mod.cfg.get("target_hours", 8)),
-            },
-        )
+
+        if path == "/days":
+            try:
+                self._send(200, _days_payload())
+            except Exception as exc:
+                logger.exception("local_api /days failed")
+                self._send(500, {"error": str(exc)})
+            return
+
+        if path == "/day":
+            qs = parse_qs(parsed.query)
+            date_str = (qs.get("date") or [None])[0]
+            if not date_str:
+                self._send(400, {"error": "date query param required (YYYY-MM-DD)"})
+                return
+            try:
+                self._send(200, _day_payload(date_str))
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+            except Exception as exc:
+                logger.exception("local_api /day failed")
+                self._send(500, {"error": str(exc)})
+            return
+
+        self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path

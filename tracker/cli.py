@@ -251,4 +251,4 @@ def _cmd_test_alert(cfg) -> None:
         notify_every_hours=int(cfg.get("notify_every_hours", 2)),
         local_api_port=int(cfg.get("local_api_port", 18765)),
     )
-    print("Done. Check the notification and the summary file.")
+    print("Done. Click the notification to open the summary page.")
