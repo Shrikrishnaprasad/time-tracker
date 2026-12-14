@@ -41,6 +41,8 @@ class _FakeState:
             self.accumulate(MEETING_APP, seconds)
         elif choice == away_prompt.CHOICE_LUNCH:
             self.accumulate_unproductive(IDLE_REASON_LUNCH, seconds)
+        elif choice == away_prompt.CHOICE_IDLE:
+            self.accumulate_unproductive(IDLE_REASON_IDLE, seconds)
         else:
             self.accumulate_unproductive(IDLE_REASON_BREAK, seconds)
 
@@ -78,6 +80,13 @@ class TestResolveAway(unittest.TestCase):
         state = _FakeState()
         state.resolve_away(300, min_prompt_seconds=120, from_lock=True)
         self.assertEqual(state.unprod, [(IDLE_REASON_BREAK, 300)])
+
+    @mock.patch("tracker.away_prompt.ask_away_reason", return_value="Idle")
+    def test_idle_choice_counts_idle(self, _mock_ask):
+        state = _FakeState()
+        state.resolve_away(300, min_prompt_seconds=60, from_lock=True)
+        self.assertEqual(state.unprod, [(IDLE_REASON_IDLE, 300)])
+        self.assertEqual(state.active, [])
 
     @mock.patch("tracker.away_prompt.ask_away_reason", return_value="Lunch")
     def test_long_idle_away_prompts(self, mock_ask):

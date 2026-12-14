@@ -178,7 +178,7 @@ class TrackerState:
         *,
         from_lock: bool = True,
     ) -> None:
-        """Attribute buffered away time via Break/Lunch/Meeting prompt.
+        """Attribute buffered away time via Break/Lunch/Meeting/Idle prompt.
 
         ``from_lock`` True (lock/sleep): under-threshold → Break.
         ``from_lock`` False (unlocked Idle): under-threshold → Idle;
@@ -210,6 +210,8 @@ class TrackerState:
             self.accumulate(classifier.MEETING_APP, seconds)
         elif choice == away_prompt.CHOICE_LUNCH:
             self.accumulate_unproductive(classifier.IDLE_REASON_LUNCH, seconds)
+        elif choice == away_prompt.CHOICE_IDLE:
+            self.accumulate_unproductive(classifier.IDLE_REASON_IDLE, seconds)
         else:
             self.accumulate_unproductive(classifier.IDLE_REASON_BREAK, seconds)
 
@@ -447,8 +449,8 @@ def _tick(
     state.prev_snapshot_time = now
 
     secs = result.seconds if result.seconds is not None else poll
-    min_away = int(cfg.get("away_prompt_min_seconds", 120))
-    idle_away_min = int(cfg.get("idle_away_prompt_min_seconds", 300))
+    min_away = int(cfg.get("away_prompt_min_seconds", 60))
+    idle_away_min = int(cfg.get("idle_away_prompt_min_seconds", 60))
 
     if result.idle_reason == classifier.IDLE_REASON_SLEEP:
         # Wake from sleep/hibernate: fold any lock/idle buffer into one prompt

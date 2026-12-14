@@ -40,10 +40,10 @@ DEFAULTS: dict[str, Any] = {
     "app_name_overrides": {},
     "top_apps_in_toast": 4,
     "min_app_seconds_in_list": 60,
-    "away_prompt_min_seconds": 120,
+    "away_prompt_min_seconds": 60,
     # Min continuous Idle (unlocked, no input) before return prompts
-    # Break/Lunch/Meeting. Shorter idle stays Idle. Default 5 minutes.
-    "idle_away_prompt_min_seconds": 300,
+    # Break/Lunch/Meeting. Shorter idle stays Idle. Default 1 minute.
+    "idle_away_prompt_min_seconds": 60,
     "retention_months": 0,
 }
 
@@ -117,9 +117,9 @@ def _validate(c: dict[str, Any]) -> None:
     c["local_api_port"] = max(1024, min(65535, int(c.get("local_api_port", 18765))))
     c["top_apps_in_toast"] = max(1, int(c.get("top_apps_in_toast", 4)))
     c["min_app_seconds_in_list"] = max(0, int(c.get("min_app_seconds_in_list", 60)))
-    c["away_prompt_min_seconds"] = max(0, int(c.get("away_prompt_min_seconds", 120)))
+    c["away_prompt_min_seconds"] = max(0, int(c.get("away_prompt_min_seconds", 60)))
     c["idle_away_prompt_min_seconds"] = max(
-        0, int(c.get("idle_away_prompt_min_seconds", 300))
+        0, int(c.get("idle_away_prompt_min_seconds", 60))
     )
     if not isinstance(c.get("always_active_apps"), list):
         c["always_active_apps"] = DEFAULTS["always_active_apps"]
