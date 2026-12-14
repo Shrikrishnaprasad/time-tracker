@@ -9,7 +9,7 @@ A lightweight Windows background app that tracks active laptop time per day and 
   - **Meeting** → productive hours · **Break / Lunch** → unproductive.
 - Long **Idle** (unlocked, no input; default ≥ 5 min) also prompts on return.
   Short idle stays Idle.
-- **Teams calls always count** as active, even when minimised, muted, or the screen is locked.
+- **Teams calls always count** as active (credited to Microsoft Teams), even when another app is focused, minimised, or the screen is locked. Call start/end is written to `tracker.log`.
 - Tracks time **per app** using FileDescription from exe version resources.
 - Fires a notification every **N hours** of active time (default **2**, configurable in the summary page) and at the 8 h goal, with toast + summary.
 - Writes a local **`summary.html`** (active + unproductive breakdown) that opens with each alert; includes a **Settings** control for the notify interval.

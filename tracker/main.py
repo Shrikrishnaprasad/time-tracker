@@ -117,6 +117,11 @@ class TrackerState:
         # True if any tick in this away stretch was lock/sleep (vs unlocked Idle)
         self._away_from_lock = False
 
+        # Teams call/meeting session tracking (for log + duration)
+        self._in_call = False
+        self._call_started: Optional[datetime.datetime] = None
+        self._call_seconds = 0
+
         self.prev_snapshot_time: Optional[datetime.datetime] = None
         self.last_flush_time: float = time.monotonic()
         # Last milestone hour that was notified (e.g. 4 means "4h" already
@@ -265,6 +270,9 @@ class TrackerState:
         self._away_buffer = 0
         self._in_away = False
         self._away_from_lock = False
+        self._in_call = False
+        self._call_started = None
+        self._call_seconds = 0
         self.last_notified_hour = 0
 
 
@@ -318,6 +326,13 @@ def run() -> None:
                 state._away_buffer = 0
                 state._in_away = False
                 state._away_from_lock = False
+            if state._in_call:
+                logger.info(
+                    "Call/meeting ended (shutdown) — duration %s (%ds)",
+                    day.format_duration(state._call_seconds),
+                    state._call_seconds,
+                )
+                state._in_call = False
             state.flush()
         except Exception:
             pass
@@ -344,6 +359,35 @@ def run() -> None:
             logger.exception("Unhandled exception in tick: %s", exc)
 
         time.sleep(poll)
+
+
+def _track_call_session(
+    state: TrackerState,
+    mic_active: bool,
+    now: datetime.datetime,
+    poll: int,
+) -> None:
+    """Log Teams call/meeting start and end with duration."""
+    if mic_active and not state._in_call:
+        state._in_call = True
+        state._call_started = now
+        state._call_seconds = 0
+        logger.info("Call/meeting started (Teams mic active)")
+    elif mic_active and state._in_call:
+        state._call_seconds += poll
+    elif not mic_active and state._in_call:
+        duration = state._call_seconds
+        if state._call_started is not None:
+            # Prefer wall-clock span when available (covers sleep gaps)
+            duration = max(duration, int((now - state._call_started).total_seconds()))
+        logger.info(
+            "Call/meeting ended — duration %s (%ds)",
+            day.format_duration(duration),
+            duration,
+        )
+        state._in_call = False
+        state._call_started = None
+        state._call_seconds = 0
 
 
 def _tick(
@@ -374,6 +418,7 @@ def _tick(
     exe_name = os.path.basename(exe_path).lower() if exe_path else ""
 
     t_fg, t_mic = teams.snapshot_teams(always_active)
+    _track_call_session(state, t_mic, now, poll)
 
     friendly = appnames.resolve(
         exe_path,

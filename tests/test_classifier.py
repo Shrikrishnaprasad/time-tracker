@@ -99,11 +99,11 @@ class TestTeamsCredit(unittest.TestCase):
         self.assertEqual(r.idle_reason, IDLE_REASON_LOCKED)
         self.assertEqual(r.seconds, POLL)
 
-    def test_teams_mic_active_with_input_credits_foreground(self):
-        # Recent input → foreground app gets credit, not Teams
+    def test_teams_mic_active_with_input_credits_teams(self):
+        # Active call → Teams gets credit even while typing in another app
         r = _classify(_snap(idle=5.0, t_mic=True, exe="chrome.exe", app="Google Chrome"))
         self.assertTrue(r.active)
-        self.assertEqual(r.app_key, "Google Chrome")
+        self.assertEqual(r.app_key, "Microsoft Teams")
 
     def test_teams_mic_active_no_input_unlocked(self):
         r = _classify(_snap(idle=400.0, t_mic=True, t_fg=False, locked=False))

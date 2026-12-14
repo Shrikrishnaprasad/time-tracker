@@ -131,6 +131,11 @@ def _attribute(
     ignored_exes_lower: frozenset[str],
 ) -> str:
     """Decide which app gets credit for this active tick."""
+    # Active call/meeting (mic in use) always counts as Teams, even if the
+    # user is typing in another window during the call.
+    if snap.teams_mic_active:
+        return _teams_key()
+
     # Recent input → credit foreground app
     if has_input:
         exe = snap.foreground_exe or ""
@@ -138,5 +143,5 @@ def _attribute(
             return OTHER_APP
         return snap.foreground_app or exe or OTHER_APP
 
-    # No recent input but Teams is active (foreground or in a call)
+    # No recent input but Teams is foreground (or always-active meeting app)
     return _teams_key()

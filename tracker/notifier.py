@@ -239,6 +239,227 @@ def _notify_options_html(selected: int) -> str:
     return "\n        ".join(parts)
 
 
+# Inline stroke icons (Lucide-style). Kept tiny for the HTML summary.
+_ICONS: Dict[str, str] = {
+    "activity": '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+    "play": '<polygon points="6 3 20 12 6 21 6 3"/>',
+    "target": (
+        '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/>'
+        '<circle cx="12" cy="12" r="2"/>'
+    ),
+    "pause": (
+        '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+    ),
+    "zap": '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    "coffee": (
+        '<path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>'
+        '<line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/>'
+        '<line x1="14" y1="2" x2="14" y2="4"/>'
+    ),
+    "utensils": (
+        '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/>'
+        '<path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>'
+    ),
+    "moon": '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    "lock": (
+        '<rect x="3" y="11" width="18" height="11" rx="2"/>'
+        '<path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
+    ),
+    "monitor": (
+        '<rect x="2" y="3" width="20" height="14" rx="2"/>'
+        '<line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>'
+    ),
+    "settings": (
+        '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+        '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+        '<line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+        '<line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="17" y1="16" x2="23" y2="16"/>'
+    ),
+    "flag": (
+        '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/>'
+        '<line x1="4" y1="22" x2="4" y2="15"/>'
+    ),
+    "globe": (
+        '<circle cx="12" cy="12" r="10"/>'
+        '<line x1="2" y1="12" x2="22" y2="12"/>'
+        '<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10'
+        ' 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'
+    ),
+    "code": (
+        '<polyline points="16 18 22 12 16 6"/>'
+        '<polyline points="8 6 2 12 8 18"/>'
+    ),
+    "camera": (
+        '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>'
+        '<circle cx="12" cy="13" r="4"/>'
+    ),
+    "box": (
+        '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>'
+        '<polyline points="3.27 6.96 12 12.01 20.73 6.96"/>'
+        '<line x1="12" y1="22.08" x2="12" y2="12"/>'
+    ),
+    "video": (
+        '<polygon points="23 7 16 12 23 17 23 7"/>'
+        '<rect x="1" y="5" width="15" height="14" rx="2"/>'
+    ),
+    "mail": (
+        '<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>'
+        '<polyline points="22,6 12,13 2,6"/>'
+    ),
+    "message": (
+        '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'
+    ),
+    "folder": (
+        '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'
+    ),
+    "file": (
+        '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
+        '<polyline points="14 2 14 8 20 8"/>'
+    ),
+    "terminal": (
+        '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'
+    ),
+    "music": (
+        '<path d="M9 18V5l12-2v13"/>'
+        '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'
+    ),
+    "table": (
+        '<rect x="3" y="3" width="18" height="18" rx="2"/>'
+        '<line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/>'
+        '<line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/>'
+    ),
+    "users": (
+        '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="9" cy="7" r="4"/>'
+        '<path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
+    ),
+    "laptop": (
+        '<rect x="2" y="4" width="20" height="12" rx="2"/>'
+        '<line x1="2" y1="20" x2="22" y2="20"/>'
+    ),
+    "image": (
+        '<rect x="3" y="3" width="18" height="18" rx="2"/>'
+        '<circle cx="8.5" cy="8.5" r="1.5"/>'
+        '<polyline points="21 15 16 10 5 21"/>'
+    ),
+    "hash": (
+        '<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/>'
+        '<line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'
+    ),
+}
+
+_UNPROD_ICONS = {
+    "Idle": "pause",
+    "Break": "coffee",
+    "Lunch": "utensils",
+    "Locked": "lock",
+    "Sleep": "moon",
+}
+
+# Keyword → icon (first match wins). Keys are lowercase substrings of app names.
+_APP_ICON_RULES: tuple[tuple[str, str], ...] = (
+    ("chrome", "globe"),
+    ("edge", "globe"),
+    ("firefox", "globe"),
+    ("brave", "globe"),
+    ("opera", "globe"),
+    ("browser", "globe"),
+    ("cursor", "code"),
+    ("visual studio code", "code"),
+    ("vs code", "code"),
+    ("code - oss", "code"),
+    ("notepad++", "code"),
+    ("sublime", "code"),
+    ("intellij", "code"),
+    ("pycharm", "code"),
+    ("webstorm", "code"),
+    ("android studio", "code"),
+    ("remote desktop", "laptop"),
+    ("mstsc", "laptop"),
+    ("anydesk", "laptop"),
+    ("teamviewer", "laptop"),
+    ("lightshot", "camera"),
+    ("snipping", "camera"),
+    ("sharex", "camera"),
+    ("greenshot", "camera"),
+    ("screenshot", "camera"),
+    ("teams", "video"),
+    ("zoom", "video"),
+    ("webex", "video"),
+    ("skype", "video"),
+    ("meeting", "flag"),
+    ("outlook", "mail"),
+    ("mail", "mail"),
+    ("thunderbird", "mail"),
+    ("slack", "message"),
+    ("discord", "message"),
+    ("whatsapp", "message"),
+    ("telegram", "message"),
+    ("spotify", "music"),
+    ("vlc", "music"),
+    ("itunes", "music"),
+    ("excel", "table"),
+    ("spreadsheet", "table"),
+    ("word", "file"),
+    ("notepad", "file"),
+    ("onenote", "file"),
+    ("acrobat", "file"),
+    ("pdf", "file"),
+    ("powerpnt", "file"),
+    ("powerpoint", "file"),
+    ("explorer", "folder"),
+    ("file explorer", "folder"),
+    ("powershell", "terminal"),
+    ("windows terminal", "terminal"),
+    ("cmd.exe", "terminal"),
+    ("command prompt", "terminal"),
+    ("windows powershell", "terminal"),
+    ("git", "hash"),
+    ("github", "hash"),
+    ("other", "box"),
+)
+
+# Stable variety for unrecognized apps (not all the same monitor icon).
+_APP_ICON_FALLBACKS = (
+    "monitor",
+    "laptop",
+    "folder",
+    "file",
+    "hash",
+    "settings",
+    "users",
+    "image",
+    "box",
+    "activity",
+)
+
+
+def _icon(name: str, cls: str = "ic") -> str:
+    """Return an inline SVG icon markup string."""
+    path = _ICONS.get(name, _ICONS["monitor"])
+    return (
+        f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true">'
+        f"{path}</svg>"
+    )
+
+
+def _app_icon_name(app_name: str) -> str:
+    """Pick a distinct icon key for an app display name."""
+    lower = (app_name or "").lower()
+    for needle, icon in _APP_ICON_RULES:
+        if needle in lower:
+            return icon
+    # Stable hash so the same unknown app always gets the same icon
+    h = sum(ord(c) for c in lower) if lower else 0
+    return _APP_ICON_FALLBACKS[h % len(_APP_ICON_FALLBACKS)]
+
+
+def _label_with_icon(icon_name: str, text: str, *, escape_text: bool = True) -> str:
+    label = html.escape(text) if escape_text else text
+    return f'<span class="il">{_icon(icon_name)}<span>{label}</span></span>'
+
+
 def _write_summary_html(
     total_seconds: int,
     start_time: Optional[str],
@@ -274,14 +495,15 @@ def _write_summary_html(
         row_parts = []
         for app_name, secs in ranked:
             bar_w = int(secs / max_secs * 100)
+            app_icon = _app_icon_name(app_name)
             row_parts.append(
                 f'<div class="ar">'
-                f'<span class="an">{html.escape(app_name)}</span>'
+                f'<span class="an">{_label_with_icon(app_icon, app_name)}</span>'
                 f'<span class="ad">{html.escape(format_duration(secs))}</span>'
                 f'<div class="abt"><div class="abf" style="width:{bar_w}%"></div></div>'
                 f'</div>'
             )
-        rows_html = "\n".join(row_parts)
+        rows_html = '<div class="alg">\n' + "\n".join(row_parts) + "\n</div>"
     else:
         rows_html = '<p class="nd">No app data recorded yet.</p>'
 
@@ -296,14 +518,15 @@ def _write_summary_html(
         u_parts = []
         for label, secs in unprod_ranked:
             bar_w = int(secs / unprod_max * 100)
+            ic = _UNPROD_ICONS.get(label, "pause")
             u_parts.append(
                 f'<div class="ar">'
-                f'<span class="an">{html.escape(label)}</span>'
+                f'<span class="an">{_label_with_icon(ic, label)}</span>'
                 f'<span class="ad mute">{html.escape(format_duration(secs))}</span>'
                 f'<div class="abt"><div class="abf mute" style="width:{bar_w}%"></div></div>'
                 f'</div>'
             )
-        unprod_rows_html = "\n".join(u_parts)
+        unprod_rows_html = '<div class="alg">\n' + "\n".join(u_parts) + "\n</div>"
     else:
         unprod_rows_html = '<p class="nd">No unproductive time recorded yet.</p>'
 
@@ -438,7 +661,18 @@ body {{
 .kv {{ font-size:1.25rem; font-weight:700; letter-spacing:-.035em; line-height:1; color:var(--tx); }}
 .kp.hi .kv {{ color:var(--ac); }}
 .kp.lo .kv {{ color:var(--tm); }}
-.kl {{ font-size:.67rem; color:var(--tm); margin-top:6px; line-height:1.3; }}
+.kl {{ font-size:.67rem; color:var(--tm); margin-top:6px; line-height:1.3;
+       display:flex; align-items:center; justify-content:center; gap:5px; }}
+.kl .ic {{ width:11px; height:11px; flex-shrink:0; opacity:.85; }}
+
+/* ── Icon + label ────────────────────────────────────────── */
+.il {{ display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; }}
+.il > span {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.ic {{
+  width:14px; height:14px; flex-shrink:0;
+  fill:none; stroke:currentColor; stroke-width:2;
+  stroke-linecap:round; stroke-linejoin:round; opacity:.75;
+}}
 
 /* ── Progress card ───────────────────────────────────────── */
 .pc {{ padding:20px; margin-bottom:12px; }}
@@ -458,18 +692,34 @@ body {{
 }}
 .ps {{ font-size:.69rem; color:var(--ts); margin-top:7px; }}
 
-/* ── App breakdown ───────────────────────────────────────── */
+/* ── App / category breakdown ────────────────────────────── */
 .apc {{ padding:20px; }}
-.apt {{ font-size:.73rem; color:var(--tm); font-weight:500; margin-bottom:14px; }}
+.aph {{
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-bottom:14px;
+}}
+.apt {{
+  font-size:.73rem; color:var(--tm); font-weight:500;
+  display:inline-flex; align-items:center; gap:7px; min-width:0;
+}}
+.set > .apt {{ margin-bottom:14px; }}
+.apt .ic {{ width:13px; height:13px; }}
+.att {{
+  font-size:.78rem; font-weight:700; color:var(--ac); white-space:nowrap;
+  letter-spacing:-.02em;
+}}
+.att.mute {{ color:var(--tm); }}
+.alg {{
+  display:grid; grid-template-columns:1fr 1fr; gap:4px 18px;
+}}
 .ar  {{
   display:grid; grid-template-columns:1fr auto;
-  gap:3px 12px; padding:9px 0;
+  gap:3px 10px; padding:9px 0;
   border-bottom:1px solid rgba(0,0,0,.06); align-items:center;
+  min-width:0;
 }}
 [data-theme="dark"] .ar {{ border-bottom-color:rgba(255,255,255,.06); }}
-.ar:last-child {{ border-bottom:none; }}
-.an {{ font-size:.82rem; font-weight:500; color:var(--tx);
-       overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.an {{ font-size:.82rem; font-weight:500; color:var(--tx); min-width:0; }}
 .ad {{ font-size:.77rem; font-weight:600; color:var(--ac); white-space:nowrap; }}
 .ad.mute {{ color:var(--tm); }}
 .abt {{
@@ -509,6 +759,7 @@ body {{
 
 @media (max-width:520px) {{
   .kg {{ grid-template-columns:repeat(2,1fr); }}
+  .alg {{ grid-template-columns:1fr; gap:0; }}
 }}
 @media (max-width:420px) {{
   .kv {{ font-size:1.05rem; }}
@@ -541,47 +792,53 @@ body {{
   <div class="kg">
     <div class="kp gl">
       <div class="kv">{html.escape(total_fmt)}</div>
-      <div class="kl">Active today</div>
+      <div class="kl">{_icon("activity")}<span>Active today</span></div>
     </div>
     <div class="kp gl">
       <div class="kv">{start_disp}</div>
-      <div class="kl">Started</div>
+      <div class="kl">{_icon("play")}<span>Started</span></div>
     </div>
     <div class="kp gl hi">
       <div class="kv">{target_left_disp}</div>
-      <div class="kl">Left to goal</div>
+      <div class="kl">{_icon("target")}<span>Left to goal</span></div>
     </div>
     <div class="kp gl lo">
       <div class="kv">{html.escape(unprod_fmt)}</div>
-      <div class="kl">Unproductive</div>
+      <div class="kl">{_icon("pause")}<span>Unproductive</span></div>
     </div>
   </div>
 
   <!-- Progress toward daily target -->
   <div class="gl pc">
     <div class="ph">
-      <span class="pt">Daily goal &mdash; {target_hours}h</span>
+      <span class="pt">{_label_with_icon("flag", f"Daily goal — {target_hours}h", escape_text=True)}</span>
       <span class="pp">{progress_pct}%</span>
     </div>
     <div class="ptr"><div class="pf" style="width:{progress_pct}%"></div></div>
     <p class="ps">{html.escape(total_fmt)} of {target_hours}h{goal_label}</p>
   </div>
 
-  <!-- Per-app breakdown -->
+  <!-- Productive (per-app) -->
   <div class="gl apc">
-    <p class="apt">App breakdown</p>
+    <div class="aph">
+      <p class="apt">{_icon("zap")}<span>Productive</span></p>
+      <span class="att">{html.escape(total_fmt)}</span>
+    </div>
 {rows_html}
   </div>
 
   <!-- Unproductive breakdown -->
   <div class="gl apc">
-    <p class="apt">Unproductive &mdash; {html.escape(unprod_fmt)} total</p>
+    <div class="aph">
+      <p class="apt">{_icon("coffee")}<span>Unproductive</span></p>
+      <span class="att mute">{html.escape(unprod_fmt)}</span>
+    </div>
 {unprod_rows_html}
   </div>
 
   <!-- Notification settings (saved via localhost API on the tracker process) -->
   <div class="gl set">
-    <p class="apt">Settings</p>
+    <p class="apt">{_icon("settings")}<span>Settings</span></p>
     <div class="set-row">
       <label for="notify-hours">Notify every</label>
       <select id="notify-hours" aria-label="Notify every N hours of active time">
