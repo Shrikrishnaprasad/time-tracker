@@ -43,7 +43,32 @@ class TestBuildDaySummary(unittest.TestCase):
         )
         self.assertTrue(payload["goal_reached"])
         self.assertEqual(payload["target_left"], "Done!")
+        self.assertEqual(payload["log_off_time"], "Done!")
         self.assertEqual(payload["progress_pct"], 100)
+
+    def test_log_off_today(self):
+        payload = notifier.build_day_summary(
+            date_label="2026-12-14",
+            total_seconds=3600,
+            start_time="09:00 AM",
+            app_counts={"Chrome": 3600},
+            target_hours=8,
+            is_today=True,
+        )
+        self.assertEqual(payload["remaining_seconds"], 7 * 3600)
+        self.assertNotEqual(payload["log_off_time"], "—")
+        self.assertRegex(payload["log_off_time"], r"\d{1,2}:\d{2} (AM|PM)")
+
+    def test_log_off_past_day_hidden(self):
+        payload = notifier.build_day_summary(
+            date_label="2026-12-11",
+            total_seconds=3600,
+            start_time="09:00 AM",
+            app_counts={"Chrome": 3600},
+            target_hours=8,
+            is_today=False,
+        )
+        self.assertEqual(payload["log_off_time"], "—")
 
 
 class TestHistoryApiHelpers(unittest.TestCase):

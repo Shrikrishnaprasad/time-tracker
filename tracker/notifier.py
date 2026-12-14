@@ -528,6 +528,16 @@ def build_day_summary(
     unprod = {k: v for k, v in (unproductive or {}).items() if v > 0}
     unprod_total = sum(unprod.values())
     total_fmt = format_duration(total_seconds)
+
+    # Estimated log-off = now + remaining active time (today only).
+    if goal_reached:
+        log_off_time = "Done!"
+    elif is_today and remaining > 0:
+        log_off_at = datetime.datetime.now() + datetime.timedelta(seconds=remaining)
+        log_off_time = log_off_at.strftime("%I:%M %p").lstrip("0")
+    else:
+        log_off_time = "—"
+
     return {
         "date": date_label,
         "is_today": bool(is_today),
@@ -536,6 +546,8 @@ def build_day_summary(
         "total_active_seconds": int(total_seconds),
         "target_hours": int(target_hours),
         "target_left": "Done!" if goal_reached else format_duration_hms(remaining),
+        "remaining_seconds": int(remaining),
+        "log_off_time": log_off_time,
         "progress_pct": progress_pct,
         "goal_reached": goal_reached,
         "unproductive_total": format_duration(unprod_total),
@@ -624,6 +636,15 @@ def _write_summary_html(
     unprod_fmt = summary["unproductive_total"]
     rows_html = summary["apps_html"]
     unprod_rows_html = summary["unprod_html"]
+    if goal_reached:
+        logoff_disp = "Done!"
+        logoff_cls = "ks mute"
+    elif summary.get("log_off_time") not in (None, "—"):
+        logoff_disp = f"Log off · {html.escape(summary['log_off_time'])}"
+        logoff_cls = "ks"
+    else:
+        logoff_disp = "Log off · —"
+        logoff_cls = "ks mute"
 
     # Embed full history so date browsing works even if the running tracker
     # process is still on an older API without /days and /day.
@@ -812,6 +833,8 @@ body {{
 .kl {{ font-size:.67rem; color:var(--tm); margin-top:6px; line-height:1.3;
        display:flex; align-items:center; justify-content:center; gap:5px; }}
 .kl .ic {{ width:11px; height:11px; flex-shrink:0; opacity:.85; }}
+.ks {{ font-size:.68rem; font-weight:600; color:var(--ac); margin-top:6px; line-height:1.3; }}
+.ks.mute {{ color:var(--ts); font-weight:500; }}
 
 /* ── Icon + label ────────────────────────────────────────── */
 .il {{ display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; }}
@@ -955,6 +978,7 @@ body {{
     <div class="kp gl hi">
       <div class="kv" id="kpi-left">{target_left_disp}</div>
       <div class="kl">{_icon("target")}<span>Left to goal</span></div>
+      <div class="{logoff_cls}" id="kpi-logoff">{logoff_disp}</div>
     </div>
     <div class="kp gl lo">
       <div class="kv" id="kpi-unprod">{html.escape(unprod_fmt)}</div>
@@ -1072,16 +1096,38 @@ body {{
     var d=String(dt.getDate()).padStart(2,'0');
     return y+'-'+m+'-'+d;
   }}
+  function formatLogOff(remainingSecs, isToday, goalReached){{
+    if(goalReached) return 'Done!';
+    if(!isToday || !remainingSecs || remainingSecs<=0) return '—';
+    var t=new Date(Date.now()+remainingSecs*1000);
+    var h=t.getHours(), m=t.getMinutes();
+    var ap=h>=12?'PM':'AM';
+    h=h%12; if(!h) h=12;
+    return h+':'+String(m).padStart(2,'0')+' '+ap;
+  }}
+  function logOffLabel(d){{
+    var t=d.log_off_time;
+    if(d.remaining_seconds!=null && d.is_today){{
+      t=formatLogOff(d.remaining_seconds, true, !!d.goal_reached);
+    }}
+    if(d.goal_reached || t==='Done!') return 'Done!';
+    if(!t || t==='—') return 'Log off · —';
+    return 'Log off · '+t;
+  }}
   function emptyDay(dateStr){{
     var th=(TT.days && TT.days[todayStr] && TT.days[todayStr].target_hours) || 8;
+    var isToday=dateStr===todayStr;
+    var rem=th*3600;
     return {{
       date:dateStr,
-      is_today:dateStr===todayStr,
+      is_today:isToday,
       start_time:'—',
       total_active:'0m',
       total_active_seconds:0,
       target_hours:th,
       target_left:th+'h 00m 00s',
+      remaining_seconds:rem,
+      log_off_time:formatLogOff(rem, isToday, false),
       progress_pct:0,
       goal_reached:false,
       unproductive_total:'0m',
@@ -1105,6 +1151,11 @@ body {{
     document.getElementById('kpi-active-label').textContent=d.is_today?'Active today':'Active';
     document.getElementById('kpi-start').textContent=d.start_time||'—';
     document.getElementById('kpi-left').textContent=d.target_left;
+    var logEl=document.getElementById('kpi-logoff');
+    if(logEl){{
+      logEl.textContent=logOffLabel(d);
+      logEl.className='ks'+(d.goal_reached || !d.is_today ? ' mute' : '');
+    }}
     document.getElementById('kpi-unprod').textContent=d.unproductive_total;
     document.getElementById('goal-pct').textContent=d.progress_pct+'%';
     document.getElementById('goal-bar').style.width=d.progress_pct+'%';
