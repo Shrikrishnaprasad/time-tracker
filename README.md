@@ -7,7 +7,8 @@ A lightweight Windows background app that tracks active laptop time per day and 
 - Counts **active time** — keyboard/mouse input within 5 minutes counts as active.
 - On **lock or sleep**, when you return a popup asks **Break / Lunch / Meeting**.
   - **Meeting** → productive hours · **Break / Lunch** → unproductive.
-- Also tracks **Idle** (unlocked, no input) as unproductive.
+- Long **Idle** (unlocked, no input; default ≥ 5 min) also prompts on return.
+  Short idle stays Idle.
 - **Teams calls always count** as active, even when minimised, muted, or the screen is locked.
 - Tracks time **per app** using FileDescription from exe version resources.
 - Fires a notification every **N hours** of active time (default **2**, configurable in the summary page) and at the 8 h goal, with toast + summary.
@@ -86,6 +87,7 @@ On first run, `%LOCALAPPDATA%\ProductivityTracker\config.json` is created with d
   "top_apps_in_toast": 4,
   "min_app_seconds_in_list": 60,
   "away_prompt_min_seconds": 120,
+  "idle_away_prompt_min_seconds": 300,
   "retention_months": 0
 }
 ```
@@ -105,6 +107,7 @@ On first run, `%LOCALAPPDATA%\ProductivityTracker\config.json` is created with d
 | `top_apps_in_toast` | Number of top apps shown in the toast notification |
 | `min_app_seconds_in_list` | Apps with less than this many seconds are merged into "others" |
 | `away_prompt_min_seconds` | Min lock/sleep duration before Break/Lunch/Meeting popup (shorter → auto Break) |
+| `idle_away_prompt_min_seconds` | Min continuous Idle before return prompts Break/Lunch/Meeting (shorter → stays Idle; default 300 = 5 min) |
 | `retention_months` | Delete history older than N months; `0` = keep forever |
 
 ## Data directory

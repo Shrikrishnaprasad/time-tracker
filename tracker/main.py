@@ -111,9 +111,11 @@ class TrackerState:
         self._tick_locked = 0  # legacy only
         self._tick_sleep = 0   # legacy only
 
-        # Lock/sleep away buffer — attributed after Break/Lunch/Meeting prompt
+        # Lock/sleep/idle away buffer — attributed after Break/Lunch/Meeting prompt
         self._away_buffer = 0
         self._in_away = False
+        # True if any tick in this away stretch was lock/sleep (vs unlocked Idle)
+        self._away_from_lock = False
 
         self.prev_snapshot_time: Optional[datetime.datetime] = None
         self.last_flush_time: float = time.monotonic()
@@ -164,19 +166,39 @@ class TrackerState:
         elif reason == classifier.IDLE_REASON_SLEEP:
             self._tick_sleep += seconds
 
-    def resolve_away(self, seconds: int, min_prompt_seconds: int) -> None:
-        """Attribute buffered lock/sleep time via Break/Lunch/Meeting prompt."""
+    def resolve_away(
+        self,
+        seconds: int,
+        min_prompt_seconds: int,
+        *,
+        from_lock: bool = True,
+    ) -> None:
+        """Attribute buffered away time via Break/Lunch/Meeting prompt.
+
+        ``from_lock`` True (lock/sleep): under-threshold → Break.
+        ``from_lock`` False (unlocked Idle): under-threshold → Idle;
+        only prompts when ``seconds >= min_prompt_seconds``.
+        """
         if seconds <= 0:
             return
         if seconds < min_prompt_seconds:
-            choice = away_prompt.CHOICE_BREAK
-            logger.info(
-                "Away %ds under prompt threshold (%ds); auto Break",
-                seconds,
-                min_prompt_seconds,
-            )
-        else:
-            choice = away_prompt.ask_away_reason(seconds)
+            if from_lock:
+                logger.info(
+                    "Away %ds under prompt threshold (%ds); auto Break",
+                    seconds,
+                    min_prompt_seconds,
+                )
+                self.accumulate_unproductive(classifier.IDLE_REASON_BREAK, seconds)
+            else:
+                logger.info(
+                    "Idle away %ds under prompt threshold (%ds); keep as Idle",
+                    seconds,
+                    min_prompt_seconds,
+                )
+                self.accumulate_unproductive(classifier.IDLE_REASON_IDLE, seconds)
+            return
+
+        choice = away_prompt.ask_away_reason(seconds)
 
         if choice == away_prompt.CHOICE_MEETING:
             self.set_start_time_if_needed()
@@ -218,11 +240,16 @@ class TrackerState:
     def rollover(self) -> None:
         """Flush current day and start a fresh one."""
         logger.info("Day rollover: %s → %s", self.today, day.logical_date(cfg["day_cutoff_hour"]))
-        # Attribute any pending away to Break so it isn't lost across midnight
+        # Attribute any pending away to Break/Idle so it isn't lost across midnight
         if self._away_buffer > 0:
-            self.resolve_away(self._away_buffer, min_prompt_seconds=10**9)
+            self.resolve_away(
+                self._away_buffer,
+                min_prompt_seconds=10**9,
+                from_lock=self._away_from_lock,
+            )
             self._away_buffer = 0
             self._in_away = False
+            self._away_from_lock = False
         self.flush()
         self.today = day.logical_date(cfg["day_cutoff_hour"])
         self.record = self.db.load_today(self.today)
@@ -237,6 +264,7 @@ class TrackerState:
         self._tick_sleep = 0
         self._away_buffer = 0
         self._in_away = False
+        self._away_from_lock = False
         self.last_notified_hour = 0
 
 
@@ -280,11 +308,16 @@ def run() -> None:
     def _flush_and_exit() -> None:
         logger.info("Shutdown: flushing and exiting.")
         try:
-            # Attribute pending away as Break (no popup on shutdown)
+            # Attribute pending away without popup on shutdown
             if state._away_buffer > 0:
-                state.resolve_away(state._away_buffer, min_prompt_seconds=10**9)
+                state.resolve_away(
+                    state._away_buffer,
+                    min_prompt_seconds=10**9,
+                    from_lock=state._away_from_lock,
+                )
                 state._away_buffer = 0
                 state._in_away = False
+                state._away_from_lock = False
             state.flush()
         except Exception:
             pass
@@ -332,7 +365,11 @@ def _tick(
 
     # --- Windows snapshot ---
     idle_secs = win_api.idle_seconds()
-    locked = win_api.is_screen_locked()
+    # Soft lock: no foreground hwnd while already past idle threshold is
+    # typical for Win+L when OpenInputDesktop still reports "Default".
+    locked = win_api.is_screen_locked(
+        assume_locked_if_no_foreground=(idle_secs > idle_threshold)
+    )
     pid, exe_path = win_api.foreground_info()
     exe_name = os.path.basename(exe_path).lower() if exe_path else ""
 
@@ -366,29 +403,42 @@ def _tick(
 
     secs = result.seconds if result.seconds is not None else poll
     min_away = int(cfg.get("away_prompt_min_seconds", 120))
+    idle_away_min = int(cfg.get("idle_away_prompt_min_seconds", 300))
 
     if result.idle_reason == classifier.IDLE_REASON_SLEEP:
-        # Wake from sleep/hibernate: fold any lock buffer into one prompt
+        # Wake from sleep/hibernate: fold any lock/idle buffer into one prompt
         away_secs = state._away_buffer + secs
+        from_lock = True  # sleep always counts as lock-style away
         state._away_buffer = 0
         state._in_away = False
-        state.resolve_away(away_secs, min_away)
+        state._away_from_lock = False
+        state.resolve_away(away_secs, min_away, from_lock=from_lock)
     elif result.idle_reason == classifier.IDLE_REASON_LOCKED:
         # Hold locked time until unlock, then prompt
         state._away_buffer += secs
         state._in_away = True
+        state._away_from_lock = True
+    elif result.idle_reason == classifier.IDLE_REASON_IDLE:
+        # Hold unlocked idle until activity returns; long stretches prompt
+        state._away_buffer += secs
+        state._in_away = True
+        # leave _away_from_lock as-is (True if lock mixed into this stretch)
     else:
-        # Returned from lock (active or idle-unlocked) → resolve buffered away
+        # Active again → resolve any buffered away, then credit the app
         if state._in_away and state._away_buffer > 0:
-            state.resolve_away(state._away_buffer, min_away)
+            threshold = min_away if state._away_from_lock else idle_away_min
+            state.resolve_away(
+                state._away_buffer,
+                threshold,
+                from_lock=state._away_from_lock,
+            )
             state._away_buffer = 0
             state._in_away = False
+            state._away_from_lock = False
 
         if result.active and result.app_key:
             state.set_start_time_if_needed()
             state.accumulate(result.app_key, secs)
-        elif result.idle_reason == classifier.IDLE_REASON_IDLE:
-            state.accumulate_unproductive(result.idle_reason, secs)
 
     # --- Periodic flush (every 60s) ---
     if time.monotonic() - state.last_flush_time >= 60:

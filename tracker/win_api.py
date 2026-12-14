@@ -99,11 +99,15 @@ def process_path(pid: int) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # Screen-locked detection
 # ---------------------------------------------------------------------------
-def is_screen_locked() -> bool:
+def is_screen_locked(*, assume_locked_if_no_foreground: bool = False) -> bool:
     """Return True if the workstation is currently locked.
 
-    Strategy 1: try OpenInputDesktop – succeeds only on the interactive desktop.
-    Strategy 2: check if the foreground window belongs to LogonUI / LockApp.
+    Strategy 1: OpenInputDesktop – fails or non-"Default" name while locked.
+    Strategy 2: foreground window belongs to LogonUI / LockApp.
+    Strategy 3: no foreground window at all (common on Win+L from the
+                session desktop). Only used when
+                ``assume_locked_if_no_foreground`` is True so brief hwnd=0
+                blips during active use are ignored.
     """
     # Strategy 1: OpenInputDesktop
     try:
@@ -120,16 +124,23 @@ def is_screen_locked() -> bool:
         # "default" = interactive; "winlogon" = lock screen
         if desktop_name and desktop_name != "default":
             return True
-        return False
     except Exception as exc:
         logger.debug("is_screen_locked Strategy 1 failed: %s", exc)
 
-    # Strategy 2: foreground exe heuristic
-    _, path = foreground_info()
-    if path:
-        exe = os.path.basename(path).lower()
-        if exe in ("logonui.exe", "lockapp.exe"):
-            return True
+    # Strategy 2 / 3: foreground heuristics
+    hwnd = _user32.GetForegroundWindow()
+    if not hwnd:
+        # Typical while locked; only trust when caller says we're already idle
+        return bool(assume_locked_if_no_foreground)
+
+    pid = ctypes.wintypes.DWORD(0)
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value:
+        path = process_path(pid.value)
+        if path:
+            exe = os.path.basename(path).lower()
+            if exe in ("logonui.exe", "lockapp.exe"):
+                return True
     return False
 
 

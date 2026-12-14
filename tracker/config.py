@@ -41,6 +41,9 @@ DEFAULTS: dict[str, Any] = {
     "top_apps_in_toast": 4,
     "min_app_seconds_in_list": 60,
     "away_prompt_min_seconds": 120,
+    # Min continuous Idle (unlocked, no input) before return prompts
+    # Break/Lunch/Meeting. Shorter idle stays Idle. Default 5 minutes.
+    "idle_away_prompt_min_seconds": 300,
     "retention_months": 0,
 }
 
@@ -59,6 +62,7 @@ _PERSIST_KEYS = (
     "top_apps_in_toast",
     "min_app_seconds_in_list",
     "away_prompt_min_seconds",
+    "idle_away_prompt_min_seconds",
     "retention_months",
 )
 
@@ -114,6 +118,9 @@ def _validate(c: dict[str, Any]) -> None:
     c["top_apps_in_toast"] = max(1, int(c.get("top_apps_in_toast", 4)))
     c["min_app_seconds_in_list"] = max(0, int(c.get("min_app_seconds_in_list", 60)))
     c["away_prompt_min_seconds"] = max(0, int(c.get("away_prompt_min_seconds", 120)))
+    c["idle_away_prompt_min_seconds"] = max(
+        0, int(c.get("idle_away_prompt_min_seconds", 300))
+    )
     if not isinstance(c.get("always_active_apps"), list):
         c["always_active_apps"] = DEFAULTS["always_active_apps"]
     if not isinstance(c.get("ignored_processes"), list):
