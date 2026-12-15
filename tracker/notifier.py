@@ -16,6 +16,7 @@ import datetime
 import html
 import json
 import logging
+import math
 import pathlib
 import subprocess
 from typing import Dict, Optional
@@ -465,6 +466,67 @@ def _label_with_icon(icon_name: str, text: str, *, escape_text: bool = True) -> 
     return f'<span class="il">{_icon(icon_name)}<span>{label}</span></span>'
 
 
+def _honeycomb_svg() -> str:
+    """Soft sparse honeycomb atmosphere for the summary background.
+
+    Uses a compact repeating tile with intentional missing cells so the
+    lattice feels organic, plus a few accent hexes. Kept tiny for HTML size.
+    """
+    # Tile: pointy-top hexes, some slots left empty for soft “disconnects”
+    # Positions in a 56×64 tile (odd rows offset by half width)
+    r = 8.0
+    slots = (
+        # (cx, cy, opacity, stroke) — skip a few neighbors on purpose
+        (14, 10, 0.55, 1.25),
+        (42, 10, 0.40, 1.2),
+        # (70 would be next — omitted)
+        (28, 26, 0.48, 1.3),
+        # (0, 26) omitted — gap
+        (14, 42, 0.35, 1.2),
+        (42, 42, 0.60, 1.35),
+        (28, 58, 0.45, 1.25),
+        # (56, 58) omitted
+    )
+
+    def hex_points(cx: float, cy: float) -> str:
+        pts = []
+        for i in range(6):
+            ang = math.radians(60 * i - 30)
+            pts.append(f"{cx + r * math.cos(ang):.2f},{cy + r * math.sin(ang):.2f}")
+        return " ".join(pts)
+
+    tile_paths = []
+    for cx, cy, op, sw in slots:
+        tile_paths.append(
+            f'<polygon points="{hex_points(cx, cy)}" fill="none" '
+            f'stroke="currentColor" stroke-width="{sw}" opacity="{op}"/>'
+        )
+
+    accents = (
+        (90, 140, 0.55, 1.4, 0.9),
+        (620, 220, 0.42, 1.35, 0.75),
+        (180, 560, 0.48, 1.3, 1.05),
+        (510, 720, 0.38, 1.4, 0.7),
+        (320, 980, 0.50, 1.35, 0.85),
+    )
+    accent_paths = []
+    for cx, cy, op, sw, sc in accents:
+        accent_paths.append(
+            f'<polygon points="{hex_points(0, 0)}" transform="translate({cx} {cy}) scale({sc})" '
+            f'fill="none" stroke="currentColor" stroke-width="{sw}" opacity="{op}"/>'
+        )
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <pattern id="honey" width="56" height="64" patternUnits="userSpaceOnUse">
+        {"".join(tile_paths)}
+      </pattern>
+    </defs>
+    <rect width="800" height="1200" fill="url(#honey)" opacity=".85"/>
+    <g class="hc-accent" stroke-linejoin="round">{"".join(accent_paths)}</g>
+  </svg>"""
+
+
 def _app_rows_html(app_counts: Dict[str, int]) -> str:
     ranked = sorted([(a, s) for a, s in app_counts.items() if s > 0], key=lambda x: -x[1])
     if not ranked:
@@ -696,6 +758,8 @@ def _write_summary_html(
   --b1: #818cf8;  --bo1: .60;
   --b2: #c084fc;  --bo2: .55;
   --b3: #67e8f9;  --bo3: .40;
+  --hc: rgba(79,70,229,.28);
+  --hc2: rgba(147,51,234,.18);
 }}
 [data-theme="dark"] {{
   --bg:   #07080f;
@@ -709,6 +773,8 @@ def _write_summary_html(
   --b1: #4338ca;  --bo1: .45;
   --b2: #7c3aed;  --bo2: .40;
   --b3: #0891b2;  --bo3: .30;
+  --hc: rgba(199,210,254,.42);
+  --hc2: rgba(221,214,254,.26);
 }}
 @media (prefers-color-scheme:dark) {{
   :root:not([data-theme="light"]) {{
@@ -723,6 +789,8 @@ def _write_summary_html(
     --b1: #4338ca;  --bo1: .45;
     --b2: #7c3aed;  --bo2: .40;
     --b3: #0891b2;  --bo3: .30;
+    --hc: rgba(199,210,254,.42);
+    --hc2: rgba(221,214,254,.26);
   }}
 }}
 
@@ -758,6 +826,27 @@ body {{
        background:var(--b2); opacity:var(--bo2); }}
 .b3 {{ width:300px; height:300px; top:38%; right:8%;
        background:var(--b3); opacity:var(--bo3); }}
+
+/* ── Honeycomb atmosphere (soft lattice behind glass) ─────── */
+.honeycomb {{
+  position: fixed; inset: -14%;
+  width: 128%; height: 128%;
+  pointer-events: none; z-index: 0;
+  overflow: hidden;
+  /* Soft vignette: denser at edges, quieter behind content */
+  -webkit-mask-image: radial-gradient(ellipse 72% 68% at 50% 42%,
+    transparent 8%, rgba(0,0,0,.35) 32%, rgba(0,0,0,.85) 62%, #000 100%);
+  mask-image: radial-gradient(ellipse 72% 68% at 50% 42%,
+    transparent 8%, rgba(0,0,0,.35) 32%, rgba(0,0,0,.85) 62%, #000 100%);
+}}
+.honeycomb svg {{
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  color: var(--hc);
+  transform: rotate(-9deg);
+  transform-origin: center center;
+}}
+.honeycomb .hc-accent {{ color: var(--hc2); }}
 
 /* ── Content above blobs ─────────────────────────────────── */
 .wrap {{ max-width:640px; margin:0 auto; position:relative; z-index:1; }}
@@ -928,6 +1017,30 @@ body {{
 /* ── Footer ──────────────────────────────────────────────── */
 .ft {{ text-align:center; font-size:.67rem; color:var(--ts); margin-top:22px; }}
 
+/* ── Goal celebration (party poppers) ─────────────────────── */
+.celebrate {{
+  position: fixed; inset: 0;
+  pointer-events: none; z-index: 60;
+  overflow: hidden;
+}}
+.celebrate .pop {{
+  position: absolute; left: 50%; top: 40%;
+  font-size: clamp(1.5rem, 3.8vw, 2.35rem);
+  line-height: 1;
+  will-change: transform, opacity;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(.18) rotate(0deg);
+  animation: pop-burst 2.45s cubic-bezier(.18,.82,.22,1) forwards;
+  animation-delay: var(--d, 0s);
+}}
+@keyframes pop-burst {{
+  0%   {{ opacity:0; transform:translate(-50%,-50%) scale(.18) rotate(0deg); }}
+  10%  {{ opacity:1; }}
+  70%  {{ opacity:1; }}
+  100% {{ opacity:0; transform:translate(calc(-50% + var(--x)), calc(-50% + var(--y)))
+           scale(var(--s,1)) rotate(var(--r)); }}
+}}
+
 @media (max-width:520px) {{
   .kg {{ grid-template-columns:repeat(2,1fr); }}
   .alg {{ grid-template-columns:1fr; gap:0; }}
@@ -945,6 +1058,12 @@ body {{
 <div class="blob b1" aria-hidden="true"></div>
 <div class="blob b2" aria-hidden="true"></div>
 <div class="blob b3" aria-hidden="true"></div>
+<!-- soft honeycomb atmosphere (sparse lattice + vignette) -->
+<div class="honeycomb" aria-hidden="true">
+  {_honeycomb_svg()}
+</div>
+<!-- goal celebration layer (party poppers when 8h reached) -->
+<div class="celebrate" id="celebrate" aria-hidden="true"></div>
 
 <div class="wrap">
 
@@ -1071,6 +1190,37 @@ body {{
   var viewing=pick.value;
   var refreshTimer=null;
   var canBrowse=true;
+  var didCelebrate=false;
+  var INITIAL_GOAL={'true' if goal_reached else 'false'};
+
+  function celebrate(){{
+    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var layer=document.getElementById('celebrate');
+    if(!layer) return;
+    layer.innerHTML='';
+    var n=20;
+    for(var i=0;i<n;i++){{
+      var el=document.createElement('span');
+      el.className='pop';
+      el.textContent='🎉';
+      var ang=(Math.PI*2*i)/n + (Math.random()*0.45 - 0.22);
+      var dist=110 + Math.random()*210;
+      var x=Math.cos(ang)*dist;
+      var y=Math.sin(ang)*dist - 40;
+      el.style.setProperty('--x', x.toFixed(1)+'px');
+      el.style.setProperty('--y', y.toFixed(1)+'px');
+      el.style.setProperty('--r', ((Math.random()*80)-40).toFixed(1)+'deg');
+      el.style.setProperty('--s', (0.85 + Math.random()*0.7).toFixed(2));
+      el.style.setProperty('--d', (Math.random()*0.28).toFixed(2)+'s');
+      layer.appendChild(el);
+    }}
+    setTimeout(function(){{ layer.innerHTML=''; }}, 3200);
+  }}
+  function maybeCelebrate(reached){{
+    if(didCelebrate || !reached) return;
+    didCelebrate=true;
+    celebrate();
+  }}
 
   function setMsg(text, kind){{
     msg.textContent=text;
@@ -1169,6 +1319,7 @@ body {{
       'Updated '+d.updated+' · '+(d.is_today?'refreshes every 60 s when viewing today':'historical day')+' · data stored locally';
     updateNavButtons();
     scheduleRefresh(!!d.is_today);
+    if(d.is_today) maybeCelebrate(!!d.goal_reached);
   }}
   function showLoaded(d){{
     applyDay(d);
@@ -1278,6 +1429,7 @@ body {{
   }});
   syncFromApi();
   syncDays();
+  maybeCelebrate(INITIAL_GOAL);
 }})();
 </script>
 </body>
